@@ -297,8 +297,10 @@ let selected = null;     // id
 let query = "";
 let mobQueue = null;     // phone: null = overview, else the queue being reviewed
 
-// Names: the correction's own, else Open Food Facts (kept in this browser), else the barcode.
+// Names: the correction's own, else the catalog's for a product it has (as the app shows it), else Open Food Facts
+// (kept in this browser), else the barcode.
 const names = store.get(NAMES_KEY) ?? {};
+let catByKey = new Map();    // the catalog's products by 14-digit GTIN, once its files are read
 async function lookUpNames(gtins) {
   const missing = gtins.filter((g) => !(g in names)).slice(0, 60);
   await Promise.all(missing.map(async (gtin) => {
@@ -310,7 +312,14 @@ async function lookUpNames(gtins) {
   }));
   if (missing.length) store.set(NAMES_KEY, names);
 }
-const nameOf = (r) => r.name ? [r.name, r.brand] : names[r.gtin] ?? [`EAN ${r.gtin}`, null];
+function foundName(r) {
+  if (r.name) return [r.name, r.brand];
+  const p = catByKey.get(String(r.gtin).padStart(14, "0"));
+  if (p) return [p.name, p.brand ?? null];
+  // The catalog is on its way: its name comes in a moment, rather than Open Food Facts' and then another.
+  return r.catalog_state && catLoading ? null : names[r.gtin] ?? null;
+}
+const nameOf = (r) => foundName(r) ?? [`EAN ${r.gtin}`, null];
 
 const open = () => pending.filter((r) => !r.decided && inCountry(r));
 /** The queue to start from: what doesn't add up, else what needs a look, else the quick confirmations. */
@@ -340,6 +349,8 @@ async function loadCorrections() {
     pending = rows.map((r) => ({ ...r, devices: devices.get(r.gtin).size }))
       .sort((a, b) => b.devices - a.devices || String(a.received_on).localeCompare(String(b.received_on)) || a.id - b.id);
     if (!inQueue(queue).length) queue = firstQueue();
+    // A product of the catalog comes without a name: the catalog's files are read once, and the names drawn.
+    if (!catalog && [...rows, ...decided].some((r) => !r.name && r.catalog_state)) loadCatalog().then(render);
     render();
   } catch (err) {
     loaded = false;
@@ -472,7 +483,7 @@ function renderList() {
     const [name, brand] = nameOf(r);
     return el("button", { type: "button", class: "it", "aria-current": r.id === selected ? "true" : "false", "data-id": r.id,
       onclick: () => { selected = r.id; renderList(); renderDetail(); } },
-    el("b", {}, name), el("span", { class: "br" }, brand ?? (r.name || names[r.gtin] ? `EAN ${r.gtin}` : "No name yet")),
+    el("b", {}, name), el("span", { class: "br" }, brand ?? (foundName(r) ? `EAN ${r.gtin}` : "No name yet")),
     el("span", { class: "m" }, chipOf(r), el("span", {}, String(r.received_on ?? "").slice(5))));
   }));
   $("list").querySelector("[aria-current=true]")?.scrollIntoView({ block: "nearest" });
@@ -712,6 +723,7 @@ async function loadCatalog() {
       }
     }
     catalog = [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name, "it"));
+    catByKey = byKey;
     for (const p of catalog) p._hay = [p.name, p.brand, p.maker, p.gtin, ean(p.gtin)].filter(Boolean).join(" ").toLowerCase();
     catalog.versions = read.map(([c, file]) => `${COUNTRY_NAME[c] ?? c} ${file.version?.slice(0, 10) ?? "–"}`);
     renderCatalog();
